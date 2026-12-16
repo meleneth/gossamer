@@ -3,6 +3,8 @@ require_relative "gossamer/vector"
 require_relative "gossamer/mesh"
 require_relative "gossamer/collision"
 require_relative "gossamer/constraint"
+require_relative "gossamer/dihedral"
+require_relative "gossamer/sweep"
 require_relative "gossamer/surface_contact"
 require_relative "gossamer/simulation"
 

@@ -57,6 +57,19 @@ module Gossamer
       colliders.map { |c| [clearance-c.contact(p).distance,0.0].max }.max || 0.0
     end
 
+    # Roll back this material point to its certified trajectory prefix.
+    # The same barycentric effective mass used for contact distributes
+    # the correction. Subsequent constraints can still move other samples.
+    def sweep(points,weights,collider,previous,clearance,tolerance:,max_queries:)
+      from,to=point(previous),point(points)
+      result=Sweep.trace(collider,from,to,clearance: clearance,tolerance: tolerance,max_queries: max_queries)
+      if result.fraction<1 && result.status!=:initial_overlap
+        correction=Vector.mul(Vector.sub(from,to),1-result.fraction)
+        distribute(points,weights,correction)
+      end
+      result
+    end
+
     # Hard unilateral constraint C = signed_distance(p) - clearance >= 0.
     # Effective inverse mass is sum(w_i * b_i^2). Coulomb-style positional
     # friction caps tangential correction by mu times normal correction.
@@ -78,6 +91,14 @@ module Gossamer
           correction=Vector.sub(correction,Vector.mul(tangent,[1.0,friction*depth/length].min))
         end
       end
+      distribute(points,weights,correction,denominator)
+    end
+
+    private
+
+    def distribute(points,weights,correction,denominator=nil)
+      denominator ||= indices.zip(coefficients).sum { |i,b| weights[i]*b*b }
+      return if denominator.zero?
       indices.zip(coefficients).each do |i,b|
         next if weights[i].zero?
         points[i]=Vector.add(points[i],Vector.mul(correction,weights[i]*b/denominator))
