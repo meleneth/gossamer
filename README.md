@@ -225,3 +225,20 @@ last projection status, trial count and accepted step scale. This is not
 an equilibrium or convergence guarantee for the whole garment. Dynamic
 integration and zero-compliance fabric are intentionally unsupported in
 this mode; default XPBD behavior is unchanged.
+
+### Gravity-loaded static energy
+
+The energy solver optionally accepts `static_gravity: true` and
+`coupled_bending: true`. The line search then includes gravitational potential
+(-sum m g dot x) and positive-compliance angular bending penalties, with all
+terms normalized by the same positive fabric compliance scale. Mass is the
+sum of authored contributions, including welded vertices. In this mode the
+separate angular projections are skipped. `objective_energy` reports strain,
+bending, gravitational potential, total and scale (divide by scale for the
+unscaled objective). `fabric_energy.value` remains strain-only; the last
+projection reports the objective actually accepted. Absolute potential uses
+world origin and may be negative. Contact remains a separate hard projection
+and can increase the objective. Optional `static_friction: true` applies the
+existing positional Coulomb approximation relative to the beginning of each
+static iteration; damping remains dynamic-only. No equilibrium or continuous
+collision guarantee is claimed. All three switches default to false.

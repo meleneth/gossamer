@@ -16,13 +16,20 @@ module Gossamer
                    continuous: false,sweep_tolerance: 1e-5,sweep_queries: 64,
                    fabric: nil,areal_density: nil,seams: [],seam_compliance: 0.0,
                    seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil,trace_iterations: 0,seam_mode: :constraint,
-                   fabric_solver: :xpbd)
+                   fabric_solver: :xpbd,static_gravity: false,coupled_bending: false,static_friction: false)
       unless trace_iterations.is_a?(Integer) && trace_iterations.between?(0,64)
         raise ArgumentError,"trace_iterations must be 0..64"
       end
       unless %i[xpbd energy].include?(fabric_solver)
         raise ArgumentError,"invalid fabric solver"
       end
+      unless [static_gravity,coupled_bending,static_friction].all? { |v| [true,false].include?(v) }
+        raise ArgumentError,"invalid static energy option"
+      end
+      if (static_gravity || coupled_bending || static_friction) && fabric_solver!=:energy
+        raise ArgumentError,"static energy options require energy fabric solver"
+      end
+      @static_gravity,@coupled_bending,@static_friction=static_gravity,coupled_bending,static_friction
       @fabric_report=nil
       @trace_limit=trace_iterations
       @trace=[]
@@ -136,7 +143,15 @@ module Gossamer
       @self_contact=SelfContact.new(mesh: mesh,thickness: self_collision,seams: pairs) unless self_collision.nil?
       @constraints.freeze
       if fabric_solver==:energy
-        @fabric_descent=FabricDescent.new(@constraints.grep(Strain))
+        if @coupled_bending && bend_model!=:dihedral
+          raise ArgumentError,"coupled energy requires angular bending"
+        end
+        if @static_gravity && @pins.empty? && @colliders.empty?
+          raise ArgumentError,"gravity relaxation needs an attachment or collider"
+        end
+        angles=@coupled_bending ? @constraints.select { |c| c.is_a?(Dihedral) || c.is_a?(SeamHinge) } : []
+        @fabric_descent=FabricDescent.new(@constraints.grep(Strain),bending: angles,
+          masses: @static_gravity ? particle_masses : nil,gravity: @static_gravity ? @gravity : [0,0,0])
       end
       @stages=@constraints.chunk { |c| c.is_a?(Strain) ? :fabric : c.kind }.map { |kind,cs| [kind,cs.freeze].freeze }.freeze
       @velocities=Array.new(mesh.vertices.size) { [0.0,0.0,0.0] }
@@ -153,7 +168,7 @@ module Gossamer
       self
     end
 
-    # Quasistatic constraint relaxation. No gravity or inertia. Fixed
+    # Quasistatic constraint relaxation. Optional gravity potential, no inertia. Fixed
     # passes are deliberate: diagnostics expose residual rather than
     # implicitly claiming that convergence was achieved.
     def relax(count=1)
@@ -201,7 +216,9 @@ module Gossamer
        max_sample_penetration: by_kind.values.map { |v| v.fetch(:max_penetration) }.max,
        contacts: by_kind,sweep: @sweep_counts.dup,
        self_collision: @self_contact&.diagnostics(@positions,@weights),
-       fabric_energy: @fabric_descent && {value: @fabric_descent.energy(@positions),last_projection: @fabric_report}}
+       mass_kg: particle_masses.sum,
+       fabric_energy: @fabric_descent && {value: @fabric_descent.energy(@positions),last_projection: @fabric_report},
+       objective_energy: @fabric_descent && (@static_gravity || @coupled_bending) ? @fabric_descent.components(@positions) : nil}
     end
 
     # Restore state into an identically configured simulation. Colliders
@@ -301,12 +318,13 @@ module Gossamer
         previous=@positions.map(&:dup) if tracing
         previous=trace_stage(:start,previous,iteration) if tracing
         before=@positions.map(&:dup) if @continuous && dynamic && !@colliders.empty?
+        friction_origin=@positions.map(&:dup) if @static_friction && !dynamic && !@colliders.empty?
         @stages.each do |kind,constraints|
           # Exact sewn points are already identical throughout every
           # projection. Keep seam residuals but never project them again.
           if kind==:fabric && @fabric_descent
             @fabric_report=@fabric_descent.project(@positions,@weights)
-          elsif !(@weld && kind==:seam)
+          elsif !(@weld && kind==:seam) && !(@coupled_bending && %i[bend seam_bend].include?(kind))
             constraints.each { |c| c.project(@positions,@weights,timestep) }
           end
           previous=trace_stage(kind,previous,iteration) if tracing
@@ -321,7 +339,7 @@ module Gossamer
           @surface_order.each do |sample|
             @colliders.each do |collider|
               sample.project(@positions,@weights,collider,clearance,
-                previous: dynamic ? old : nil,friction: @friction)
+                previous: dynamic ? old : friction_origin,friction: @friction)
             end
           end
           previous=trace_stage(:body_contact,previous,iteration) if tracing
