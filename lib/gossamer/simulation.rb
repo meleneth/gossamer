@@ -11,7 +11,8 @@ module Gossamer
     def initialize(mesh:,positions: nil,pins: {},colliders: [],timestep: 1.0/120,
                    iterations: 16,gravity: [0,-9.81,0],mass: 1.0,
                    stretch_compliance: 0.0,bend_compliance: 0.001,
-                   shear_edges: [],shear_compliance: 0.0,clearance: 0.002,damping: 0.02)
+                   shear_edges: [],shear_compliance: 0.0,clearance: 0.002,damping: 0.02,
+                   surface_resolution: 2,friction: 0.0)
       @rest_mesh=mesh
       @timestep=Vector.number(timestep,min: 1e-6,max: 1.0)
       raise ArgumentError, "invalid iterations" unless iterations.is_a?(Integer) && iterations.between?(1,1024)
@@ -20,6 +21,8 @@ module Gossamer
       @mass=Vector.number(mass,min: 1e-9)
       @clearance=Vector.number(clearance,min: 0)
       @damping=Vector.number(damping,min: 0,max: 1)
+      @friction=Vector.number(friction,min: 0)
+      @contacts=SurfaceContact.compile(mesh,surface_resolution)
       @positions=validated_points(positions || mesh.vertices)
       @pins=pins.to_h do |i,p|
         validate_index(i)
@@ -83,12 +86,18 @@ module Gossamer
         {max_error: cs.map { |c| c.error(@positions) }.max,
          max_relative_error: cs.map { |c| c.error(@positions)/c.rest }.max}
       end
-      penetrations=@positions.map do |p|
-        @colliders.map { |c| [clearance-c.contact(p).distance,0.0].max }.max || 0.0
+      by_kind=@contacts.group_by(&:kind).transform_values do |samples|
+        depths=samples.map { |s| s.penetration(@positions,@colliders,clearance) }
+        {samples: samples.size,max_penetration: depths.max || 0.0,
+         penetrating: depths.count { |v| v>1e-8 },
+         immovable_penetrating: samples.zip(depths).count { |s,d| d>1e-8 && !s.movable?(@weights) }}
       end
-      {tick: tick, constraints: errors, max_penetration: penetrations.max,
-       penetrating_vertices: penetrations.count { |v| v>1e-8 },
-       pinned_penetrating_vertices: @pins.keys.count { |i| penetrations[i]>1e-8 }}
+      vertex=by_kind.fetch(:vertex)
+      {tick: tick, constraints: errors, max_penetration: vertex.fetch(:max_penetration),
+       penetrating_vertices: vertex.fetch(:penetrating),
+       pinned_penetrating_vertices: vertex.fetch(:immovable_penetrating),
+       max_sample_penetration: by_kind.values.map { |v| v.fetch(:max_penetration) }.max,
+       contacts: by_kind}
     end
 
     # Restore state into an identically configured simulation. Colliders
@@ -147,12 +156,15 @@ module Gossamer
       @constraints.each(&:reset)
       iterations.times do
         @constraints.each { |c| c.project(@positions,@weights,timestep) }
-        @positions.each_index do |i|
-          next if @weights[i].zero?
-          @colliders.each do |collider|
-            contact=collider.contact(@positions[i])
-            depth=clearance-contact.distance
-            @positions[i]=Vector.add(@positions[i],Vector.mul(contact.normal,depth)) if depth>0
+        unless @colliders.empty?
+          # Finish with vertices so surface corrections do not silently
+          # leave a vertex inside the last collider in a single-body solve.
+          @surface_order ||= (@contacts.reject { |s| s.kind==:vertex }+@contacts.select { |s| s.kind==:vertex }).freeze
+          @surface_order.each do |sample|
+            @colliders.each do |collider|
+              sample.project(@positions,@weights,collider,clearance,
+                previous: dynamic ? old : nil,friction: @friction)
+            end
           end
         end
       end

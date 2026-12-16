@@ -12,8 +12,8 @@ owns geometry and constraints, not anatomy, garment authoring or rendering.
 - Fixed-step dynamics and bounded quasistatic relaxation.
 - Static plane, sphere, capsule and closed oriented triangle mesh colliders.
 - Triangle BVH closest point and angle-weighted pseudonormal signed distance.
-- Vertex collision projection with clearance, residual diagnostics, OBJ output
-  and JSON replay state.
+- Barycentric vertex, edge and triangle-interior contact samples, clearance,
+  dynamic positional friction, residual diagnostics, OBJ output and JSON replay state.
 
 ```sh
 bundle install
@@ -36,6 +36,8 @@ solver = Gossamer.simulation(
   timestep: 1.0/120,
   iterations: 16,
   clearance: 0.003,
+  surface_resolution: 2,
+  friction: 0.25,
   stretch_compliance: 1e-7,
   bend_compliance: 0.001
 )
@@ -59,15 +61,21 @@ https://doi.org/10.1145/2994258.2994272.
 ## Limits
 
 This is a first solver, not a production cloth engine. Collision is discrete
-vertex-versus-static-collider projection. Edges/triangles can intersect even
-when vertex penetration is zero. No self-collision, continuous collision,
-friction, dynamic colliders, sewing, area-derived masses, true dihedral
+sample-versus-static-collider projection. The fixed barycentric lattice can
+miss small features between samples. No self-collision, continuous collision,
+dynamic colliders, sewing, area-derived masses, true dihedral
 bending, anisotropic fabric model, or multi-garment constraints yet.
 Mesh colliders require closed, outward-oriented, non-self-intersecting
 manifold inputs; validation checks edge incidence and global signed volume
-but does not prove all of these conditions. Collision diagnostics are vertex
-diagnostics, not proof of collision-free surfaces. Pins are authoritative and
-may be reported as penetrating. No claim that example compliance values
+but does not prove all of these conditions. Diagnostics retain legacy vertex
+metrics and add per-kind sample counts, maximum sample penetration and
+immovable sample penetration. They do not prove collision-free surfaces.
+Resolution 1 samples only vertices; the default 2 adds edge midpoints and
+face centroids. Higher values up to 16 refine the fixed lattice at quadratic
+cost per face. Friction defaults to zero; when enabled, each dynamic contact
+projection applies a Coulomb-style positional approximation capped by its
+normal correction. Static relaxation ignores friction. Pins are authoritative
+and may be reported as penetrating. No claim that example compliance values
 correspond to measured fabric properties.
 
 Siren integration should consume a body collider and independently authored
