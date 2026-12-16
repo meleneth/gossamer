@@ -208,3 +208,20 @@ that collapse a triangle or internal hinge are rejected. Explicit seam hinges
 sum aliased gradients before computing effective mass. Snapshots validate
 welded positions and velocities. Duplicate contact samples may still be
 visited; this is not a remeshing or contact deduplication operation.
+
+### Safeguarded offline fabric relaxation
+
+Use `fabric_solver: :energy` for static relaxation of a fabric chart with
+strictly positive finite compliance. This replaces only the fabric XPBD
+stage with a global weighted Green-strain energy descent. Each residual is
+weighted by reciprocal area-scaled compliance, normalized by a common
+positive constant. Gradients from sewn aliases are accumulated before a
+positive diagonal Gauss-Newton preconditioner is applied. An Armijo line
+search accepts only energy-reducing steps, with a fixed trial budget and
+rollback on rejection. Pins and welded seams remain exact. The remaining
+bending and contact stages can still increase fabric energy; the guarantee
+applies to the fabric stage alone. Diagnostics expose current energy and
+last projection status, trial count and accepted step scale. This is not
+an equilibrium or convergence guarantee for the whole garment. Dynamic
+integration and zero-compliance fabric are intentionally unsupported in
+this mode; default XPBD behavior is unchanged.

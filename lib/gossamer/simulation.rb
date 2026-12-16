@@ -15,10 +15,15 @@ module Gossamer
                    surface_resolution: 2,friction: 0.0,bend_model: :dihedral,
                    continuous: false,sweep_tolerance: 1e-5,sweep_queries: 64,
                    fabric: nil,areal_density: nil,seams: [],seam_compliance: 0.0,
-                   seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil,trace_iterations: 0,seam_mode: :constraint)
+                   seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil,trace_iterations: 0,seam_mode: :constraint,
+                   fabric_solver: :xpbd)
       unless trace_iterations.is_a?(Integer) && trace_iterations.between?(0,64)
         raise ArgumentError,"trace_iterations must be 0..64"
       end
+      unless %i[xpbd energy].include?(fabric_solver)
+        raise ArgumentError,"invalid fabric solver"
+      end
+      @fabric_report=nil
       @trace_limit=trace_iterations
       @trace=[]
       @traced_iterations=0
@@ -130,6 +135,9 @@ module Gossamer
       end
       @self_contact=SelfContact.new(mesh: mesh,thickness: self_collision,seams: pairs) unless self_collision.nil?
       @constraints.freeze
+      if fabric_solver==:energy
+        @fabric_descent=FabricDescent.new(@constraints.grep(Strain))
+      end
       @stages=@constraints.chunk { |c| c.is_a?(Strain) ? :fabric : c.kind }.map { |kind,cs| [kind,cs.freeze].freeze }.freeze
       @velocities=Array.new(mesh.vertices.size) { [0.0,0.0,0.0] }
       @tick=0
@@ -140,6 +148,7 @@ module Gossamer
 
     def step(count=1)
       raise ArgumentError, "invalid step count" unless count.is_a?(Integer) && count>=0
+      raise ArgumentError,"energy fabric solver supports static relaxation only" if @fabric_descent && count>0
       count.times { advance(dynamic: true) }
       self
     end
@@ -191,7 +200,8 @@ module Gossamer
        pinned_penetrating_vertices: vertex.fetch(:immovable_penetrating),
        max_sample_penetration: by_kind.values.map { |v| v.fetch(:max_penetration) }.max,
        contacts: by_kind,sweep: @sweep_counts.dup,
-       self_collision: @self_contact&.diagnostics(@positions,@weights)}
+       self_collision: @self_contact&.diagnostics(@positions,@weights),
+       fabric_energy: @fabric_descent && {value: @fabric_descent.energy(@positions),last_projection: @fabric_report}}
     end
 
     # Restore state into an identically configured simulation. Colliders
@@ -219,6 +229,7 @@ module Gossamer
       end
       @positions,@velocities,@tick=points,speeds,tick
       @sweep_counts={}
+      @fabric_report=nil
       @trace=[]
       @traced_iterations=0
       self
@@ -293,7 +304,9 @@ module Gossamer
         @stages.each do |kind,constraints|
           # Exact sewn points are already identical throughout every
           # projection. Keep seam residuals but never project them again.
-          unless @weld && kind==:seam
+          if kind==:fabric && @fabric_descent
+            @fabric_report=@fabric_descent.project(@positions,@weights)
+          elsif !(@weld && kind==:seam)
             constraints.each { |c| c.project(@positions,@weights,timestep) }
           end
           previous=trace_stage(kind,previous,iteration) if tracing
