@@ -186,3 +186,12 @@ Siren integration should consume a body collider and independently authored
 rest garment plus fitted initial positions, then use the solved mesh for
 rendering. Siren's current independent fitted surfaces may need topology
 repair and a collision proxy before use. No GitHub Actions.
+
+### Solver investigation
+
+Set `trace_iterations: 1` (0..64) to capture residuals and largest vertex
+movement after each consecutive constraint family, self-contact, sweep and
+body contact. `solver.stage_trace` returns detached diagnostic snapshots.
+The ordinary projection sequence is preserved. Tracing is expensive and off
+by default. Diagnostics also identify the worst constraint's vertex indices
+and RMS residual for each family. Restoring a snapshot clears the trace.

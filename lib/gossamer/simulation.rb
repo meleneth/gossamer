@@ -15,7 +15,13 @@ module Gossamer
                    surface_resolution: 2,friction: 0.0,bend_model: :dihedral,
                    continuous: false,sweep_tolerance: 1e-5,sweep_queries: 64,
                    fabric: nil,areal_density: nil,seams: [],seam_compliance: 0.0,
-                   seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil)
+                   seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil,trace_iterations: 0)
+      unless trace_iterations.is_a?(Integer) && trace_iterations.between?(0,64)
+        raise ArgumentError,"trace_iterations must be 0..64"
+      end
+      @trace_limit=trace_iterations
+      @trace=[]
+      @traced_iterations=0
       @rest_mesh=mesh
       @timestep=Vector.number(timestep,min: 1e-6,max: 1.0)
       raise ArgumentError, "invalid iterations" unless iterations.is_a?(Integer) && iterations.between?(1,1024)
@@ -104,6 +110,7 @@ module Gossamer
         Vector.number(seam_bend_compliance,min: 0)))
       @self_contact=SelfContact.new(mesh: mesh,thickness: self_collision,seams: pairs) unless self_collision.nil?
       @constraints.freeze
+      @stages=@constraints.chunk { |c| c.is_a?(Strain) ? :fabric : c.kind }.map { |kind,cs| [kind,cs.freeze].freeze }.freeze
       @velocities=Array.new(mesh.vertices.size) { [0.0,0.0,0.0] }
       @tick=0
     end
@@ -126,6 +133,9 @@ module Gossamer
       self
     end
 
+    # Detached diagnostic snapshots; tracing never changes projection order.
+    def stage_trace = Marshal.load(Marshal.dump(@trace))
+
     def diagnostics
       errors=@constraints.group_by(&:kind).transform_values do |cs|
         values=cs.map { |c| c.error(@positions) }
@@ -135,6 +145,15 @@ module Gossamer
         else :metres
         end
         result={max_error: values.compact.max,undefined: values.count(nil),unit: unit}
+        valid=values.each_index.select { |i| !values[i].nil? }
+        result[:count]=values.size
+        unless valid.empty?
+          worst=valid.max_by { |i| values[i] }
+          constraint=cs[worst]
+          ids=constraint.respond_to?(:indices) ? constraint.indices : [constraint.a,constraint.b]
+          result[:worst_vertices]=ids.dup
+          result[:rms_error]=Math.sqrt(valid.sum { |i| values[i]**2 }.fdiv(valid.size))
+        end
         if cs.first.is_a?(Distance)
           result[:max_relative_error]=cs.zip(values).filter_map { |c,v| v/c.rest if v }.max
         end
@@ -176,6 +195,8 @@ module Gossamer
       end
       @positions,@velocities,@tick=points,speeds,tick
       @sweep_counts={}
+      @trace=[]
+      @traced_iterations=0
       self
     end
 
@@ -211,6 +232,15 @@ module Gossamer
       end
     end
 
+    def trace_stage(stage,previous,iteration)
+      movement=@positions.each_index.map { |i| Vector.norm(Vector.sub(@positions[i],previous[i])) }
+      worst=movement.each_index.max_by { |i| movement[i] }
+      @trace << {tick: tick,iteration: iteration,stage: stage,
+        max_displacement: movement[worst],worst_moved_vertex: worst,
+        diagnostics: diagnostics}
+      @positions.map(&:dup)
+    end
+
     def advance(dynamic:)
       old=@positions.map(&:dup)
       @sweep_counts={}
@@ -223,11 +253,19 @@ module Gossamer
       end
       sweep_from(old) if @continuous && dynamic
       @constraints.each(&:reset)
-      iterations.times do
+      iterations.times do |iteration|
+        tracing=@traced_iterations<@trace_limit
+        previous=@positions.map(&:dup) if tracing
+        previous=trace_stage(:start,previous,iteration) if tracing
         before=@positions.map(&:dup) if @continuous && dynamic && !@colliders.empty?
-        @constraints.each { |c| c.project(@positions,@weights,timestep) }
+        @stages.each do |kind,constraints|
+          constraints.each { |c| c.project(@positions,@weights,timestep) }
+          previous=trace_stage(kind,previous,iteration) if tracing
+        end
         @self_contact&.project(@positions,@weights)
+        previous=trace_stage(:self_contact,previous,iteration) if tracing && @self_contact
         sweep_from(before) if before
+        previous=trace_stage(:sweep,previous,iteration) if tracing && before
         unless @colliders.empty?
           # Finish with vertices so surface corrections do not silently
           # leave a vertex inside the last collider in a single-body solve.
@@ -237,7 +275,9 @@ module Gossamer
                 previous: dynamic ? old : nil,friction: @friction)
             end
           end
+          previous=trace_stage(:body_contact,previous,iteration) if tracing
         end
+        @traced_iterations+=1 if tracing
       end
       raise FloatDomainError, "nonfinite solved positions" unless @positions.all? { |p| p.all?(&:finite?) }
       @velocities=@positions.each_index.map do |i|
