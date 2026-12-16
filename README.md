@@ -195,3 +195,16 @@ body contact. `solver.stage_trace` returns detached diagnostic snapshots.
 The ordinary projection sequence is preserved. Tracing is expensive and off
 by default. Diagnostics also identify the worst constraint's vertex indices
 and RMS residual for each family. Restoring a snapshot clears the trace.
+
+### Permanently sewn garments
+
+Use `seam_mode: :welded` for exact zero-compliance seams. The default
+`:constraint` retains independent particles for compliant sewing. Welded
+mode merges the mechanical degrees of freedom of each connected seam group,
+combines particle masses, propagates pins, and preserves the original panel
+indices and UV charts for material mechanics and export. Initial unpinned
+positions are mass-weighted if separated. Conflicting pin targets and welds
+that collapse a triangle or internal hinge are rejected. Explicit seam hinges
+sum aliased gradients before computing effective mass. Snapshots validate
+welded positions and velocities. Duplicate contact samples may still be
+visited; this is not a remeshing or contact deduplication operation.

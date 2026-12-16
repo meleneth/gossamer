@@ -34,12 +34,23 @@ module Gossamer
       value=geometry(points)
       return unless value
       angle,gradients=value
-      denom=indices.zip(gradients).sum { |i,g| weights[i]*Vector.norm2(g) }
+      terms=indices.zip(gradients)
+      if points.respond_to?(:representative)
+        # Chain rule: sum gradients sharing a physical degree of freedom
+        # BEFORE computing the effective mass denominator.
+        combined={}
+        terms.each do |i,g|
+          r=points.representative(i)
+          combined[r]=combined.key?(r) ? Vector.add(combined[r],g) : g
+        end
+        terms=combined.to_a
+      end
+      denom=terms.sum { |i,g| weights[i]*Vector.norm2(g) }
       return if denom<=1e-24
       alpha=compliance/(dt*dt)
       dl=(-Dihedral.wrap(angle-rest)-alpha*@lambda)/(denom+alpha)
       @lambda+=dl
-      indices.zip(gradients).each do |i,g|
+      terms.each do |i,g|
         next if weights[i].zero?
         points[i]=Vector.add(points[i],Vector.mul(g,weights[i]*dl))
       end

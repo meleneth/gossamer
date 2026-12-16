@@ -15,7 +15,7 @@ module Gossamer
                    surface_resolution: 2,friction: 0.0,bend_model: :dihedral,
                    continuous: false,sweep_tolerance: 1e-5,sweep_queries: 64,
                    fabric: nil,areal_density: nil,seams: [],seam_compliance: 0.0,
-                   seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil,trace_iterations: 0)
+                   seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil,trace_iterations: 0,seam_mode: :constraint)
       unless trace_iterations.is_a?(Integer) && trace_iterations.between?(0,64)
         raise ArgumentError,"trace_iterations must be 0..64"
       end
@@ -61,6 +61,7 @@ module Gossamer
       @weights=particle_masses.map { |m| 1.0/m }
       @pins.each { |i,p| @weights[i]=0.0; @positions[i]=p.dup }
       @weights.freeze
+      @representatives=(0...mesh.vertices.size).to_a.freeze
       @colliders=colliders.dup.freeze
       unless @colliders.all? { |c| c.respond_to?(:contact) }
         raise ArgumentError, "invalid collider"
@@ -90,6 +91,18 @@ module Gossamer
         raise ArgumentError,"identical seam endpoints" if a==b
         [a,b].sort
       end.uniq.sort
+      unless %i[constraint welded].include?(seam_mode)
+        raise ArgumentError,"invalid seam mode"
+      end
+      if seam_mode==:welded
+        raise ArgumentError,"welded seams must have zero compliance" unless compliance.zero?
+        @weld=WeldedPoints.new(points: @positions,masses: particle_masses,pairs: pairs,pins: @pins)
+        mesh.triangles.each { |ids| validate_distinct_dofs(ids) }
+        extra.each { |ids| validate_distinct_dofs(ids) }
+        @positions=@weld
+        @weights=@weld.weights
+        @representatives=@weld.representatives
+      end
       @constraints.concat(pairs.map { |a,b| Seam.new(a: a,b: b,compliance: compliance) })
       if bend
         hinges=mesh.edge_faces.filter_map do |edge,ids|
@@ -99,6 +112,7 @@ module Gossamer
           next if c==d
           edge+[c,d]
         end
+        hinges.each { |ids| validate_distinct_dofs(ids) } if @weld
         if bend_model==:dihedral
           @constraints.concat(hinges.map { |ids| Dihedral.new(indices: ids,points: mesh.vertices,compliance: bend) })
         else
@@ -108,6 +122,12 @@ module Gossamer
       end
       @constraints.concat(SeamHinge.compile(mesh,pairs,seam_hinges,@positions,
         Vector.number(seam_bend_compliance,min: 0)))
+      if @weld
+        @constraints.grep(SeamHinge).each do |h|
+          a,b,_,_,e,f=h.indices
+          validate_distinct_dofs([a,b,e,f])
+        end
+      end
       @self_contact=SelfContact.new(mesh: mesh,thickness: self_collision,seams: pairs) unless self_collision.nil?
       @constraints.freeze
       @stages=@constraints.chunk { |c| c.is_a?(Strain) ? :fabric : c.kind }.map { |kind,cs| [kind,cs.freeze].freeze }.freeze
@@ -193,6 +213,10 @@ module Gossamer
       @pins.each do |i,p|
         raise ArgumentError, "snapshot violates pin" unless points[i]==p && speeds[i].all?(&:zero?)
       end
+      if @weld
+        @weld.validate_state!(points,speeds)
+        points=@weld.restore_positions(points)
+      end
       @positions,@velocities,@tick=points,speeds,tick
       @sweep_counts={}
       @trace=[]
@@ -201,6 +225,12 @@ module Gossamer
     end
 
     private
+
+    def validate_distinct_dofs(ids)
+      unless ids.map { |i| @weld.representative(i) }.uniq.size==ids.size
+        raise ArgumentError,"weld collapses a mechanical constraint"
+      end
+    end
 
     def validate_index(i)
       raise ArgumentError, "invalid vertex index" unless i.is_a?(Integer) && i.between?(0,rest_mesh.vertices.size-1)
@@ -218,7 +248,9 @@ module Gossamer
     end
 
     def topology_id
-      Digest::SHA256.hexdigest(JSON.generate([rest_mesh.vertices,rest_mesh.triangles]))
+      data=[rest_mesh.vertices,rest_mesh.triangles]
+      data << @weld.mapping if @weld
+      Digest::SHA256.hexdigest(JSON.generate(data))
     end
 
     def sweep_from(previous)
@@ -245,7 +277,7 @@ module Gossamer
       old=@positions.map(&:dup)
       @sweep_counts={}
       if dynamic
-        @positions.each_index do |i|
+        @representatives.each do |i|
           next if @weights[i].zero?
           v=Vector.add(Vector.mul(@velocities[i],1.0-@damping),Vector.mul(@gravity,timestep))
           @positions[i]=Vector.add(@positions[i],Vector.mul(v,timestep))
@@ -259,7 +291,11 @@ module Gossamer
         previous=trace_stage(:start,previous,iteration) if tracing
         before=@positions.map(&:dup) if @continuous && dynamic && !@colliders.empty?
         @stages.each do |kind,constraints|
-          constraints.each { |c| c.project(@positions,@weights,timestep) }
+          # Exact sewn points are already identical throughout every
+          # projection. Keep seam residuals but never project them again.
+          unless @weld && kind==:seam
+            constraints.each { |c| c.project(@positions,@weights,timestep) }
+          end
           previous=trace_stage(kind,previous,iteration) if tracing
         end
         @self_contact&.project(@positions,@weights)
