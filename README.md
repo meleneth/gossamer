@@ -7,8 +7,11 @@ owns geometry and constraints, not anatomy, garment authoring or rendering.
 
 - Immutable triangulated rest mesh and stable constraint ordering.
 - Separate initial positions and rest lengths, fixed pins, explicit SI units.
-- XPBD distance constraints for stretch and optional shear; opposite-vertex
-  distance bending surrogate.
+- XPBD distance constraints for stretch and optional shear; signed dihedral
+  bending with analytic gradients and authored rest angles (legacy distance
+  bending remains available with `bend_model: :distance`).
+- Independent warp, weft and shear Green strain constraints in material coordinates.
+- Optional area-lumped mass from fabric areal density and paired sewing vertices.
 - Fixed-step dynamics and bounded quasistatic relaxation.
 - Static plane, sphere, capsule and closed oriented triangle mesh colliders.
 - Triangle BVH closest point and angle-weighted pseudonormal signed distance.
@@ -38,6 +41,7 @@ solver = Gossamer.simulation(
   clearance: 0.003,
   surface_resolution: 2,
   friction: 0.25,
+  continuous: true, # opt-in for dynamic steps
   stretch_compliance: 1e-7,
   bend_compliance: 0.001
 )
@@ -58,13 +62,49 @@ XPBD reference: Macklin, Müller and Chentanez, *XPBD: Position-Based
 Simulation of Compliant Constrained Dynamics*, 2016,
 https://doi.org/10.1145/2994258.2994272.
 
+## Fabric charts and sewing
+
+Supply one material coordinate per vertex. Duplicate vertices at chart
+boundaries and sew them with index pairs; the solver preserves topology.
+Warp and weft are the two material axes, not world-space axes. A fabric
+chart replaces default isotropic edge stretch, while explicit extra shear
+links remain optional. Each scalar strain uses independent compliance,
+scaled by inverse rest triangle area; values are calibration parameters,
+not measured fabric properties. Nonorthogonal rest tangents are supported.
+
+```ruby
+fabric = Gossamer::Fabric.new(
+  uv: garment_uv,
+  warp_compliance: 1e-8,
+  weft_compliance: 5e-8,
+  shear_compliance: 1e-6
+)
+solver = Gossamer.simulation(
+  mesh: garment, fabric: fabric,
+  areal_density: 0.14, # kg/m²; replaces uniform mass per vertex
+  seams: [[12, 48], [13, 49]],
+  seam_compliance: 0.0
+)
+solver.relax(20)
+```
+
+Sewing enforces coincident vertices via three Cartesian constraints.
+It does not weld topology, add seam bending, or automatically pair
+unequal-length panel edges. Seam error is measured in metres, fabric
+strain is dimensionless, and dihedral error is in radians.
+
 ## Limits
 
 This is a first solver, not a production cloth engine. Collision is discrete
 sample-versus-static-collider projection. The fixed barycentric lattice can
-miss small features between samples. No self-collision, continuous collision,
-dynamic colliders, sewing, area-derived masses, true dihedral
-bending, anisotropic fabric model, or multi-garment constraints yet.
+miss small features between samples. Optional swept point tests during dynamic
+prediction and internal constraint motion use conservative signed-distance
+interval traversal, with a bounded query budget and explicit status counts.
+They require a valid 1-Lipschitz signed distance and can conservatively block
+near-tangent motion. They do not sweep contact corrections themselves or
+provide exhaustive triangle CCD. No self-collision, dynamic colliders,
+seam-aware bending, automatic panel meshing, calibrated constitutive fabric
+models, or multi-garment constraints yet.
 Mesh colliders require closed, outward-oriented, non-self-intersecting
 manifold inputs; validation checks edge incidence and global signed volume
 but does not prove all of these conditions. Diagnostics retain legacy vertex
@@ -74,7 +114,9 @@ Resolution 1 samples only vertices; the default 2 adds edge midpoints and
 face centroids. Higher values up to 16 refine the fixed lattice at quadratic
 cost per face. Friction defaults to zero; when enabled, each dynamic contact
 projection applies a Coulomb-style positional approximation capped by its
-normal correction. Static relaxation ignores friction. Pins are authoritative
+normal correction. Static relaxation ignores friction and sweeps. Bending
+errors are in radians for the dihedral model; undefined collapsed hinges are
+reported separately. Legacy distance errors remain in metres. Pins are authoritative
 and may be reported as penetrating. No claim that example compliance values
 correspond to measured fabric properties.
 
