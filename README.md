@@ -1,7 +1,8 @@
 # Gossamer
 
 Deterministic position-based cloth fitting and simulation in Ruby. Gossamer
-owns geometry and constraints, not anatomy, garment authoring or rendering.
+owns cloth geometry, generic pattern compilation and constraints, not anatomy,
+fashion-specific recipes or rendering.
 
 ## First slice
 
@@ -109,6 +110,50 @@ pairs. Their virtual shared edge is averaged from corresponding endpoints;
 analytic angular gradients are distributed to all six physical vertices.
 Initial assembled geometry must have a nondegenerate virtual hinge.
 
+## Pattern compiler
+
+A named polygon is a measured flat panel. Boundary chains name stitching
+lines and attachments. Deterministic ear clipping supports simple concave
+polygons, and conforming midpoint refinement provides interior particles.
+The assembled positions are independent of the flat rest mesh. Grain angles
+are in radians, with zero aligned to the flat x axis.
+
+```ruby
+outline = {a: [0,0], b: [0.3,0], c: [0.3,0.5], d: [0,0.5]}
+pattern = Gossamer::Pattern.define do
+  refine 2
+  panel :left, outline: outline, grain: Math::PI/4 do
+    edge :join, :b, :c
+    edge :top, :c, :d
+  end
+  panel :right, outline: outline, origin: [0.3,0,0] do
+    edge :join, :a, :d
+  end
+  sew :centre, [:left,:join], [:right,:join], angle: 0.0
+  attach :left, :top
+end
+solver = pattern.simulation(
+  fabric: pattern.fabric(warp_compliance: 1e-8,
+    weft_compliance: 5e-8, shear_compliance: 1e-6),
+  areal_density: 0.14
+)
+solver.relax(10)
+```
+
+Panels support an orthonormal placement frame or a trusted Ruby
+`place { |x,y| [world_x,world_y,world_z] }` map. Named seam chains
+must have equal vertex counts; physical lengths may differ, but the solver
+does not guarantee attractive gathering. Use `reverse: true` when chain
+directions differ. An optional signed `angle:` creates seam hinges.
+Attachments pin the selected initial edge positions. The compiler retains
+panel ranges, named edge indices, seam correspondence and material coordinates.
+
+Run `bundle exec ruby examples/fitted_skirt.rb` for a two-panel bias-cut
+skirt fitted around a capsule proxy. It emits flat, assembled and relaxed
+OBJ meshes and residual diagnostics. These are test fixtures, not a finished
+fashion asset. The flat OBJ stores each panel in its local flat chart, so
+panels can overlap in that export.
+
 ## Limits
 
 This is a first solver, not a production cloth engine. Collision is discrete
@@ -120,7 +165,7 @@ They require a valid 1-Lipschitz signed distance and can conservatively block
 near-tangent motion. They do not sweep contact corrections themselves or
 provide exhaustive triangle CCD. Self-contact is discrete vertex/triangle proximity, not edge/edge or swept
 self-collision; it can miss crossings and cannot recover the original side
-after tunneling. No dynamic colliders, automatic panel meshing, calibrated
+after tunneling. No dynamic colliders, curved pattern boundaries, holes, adaptive remeshing, calibrated
 constitutive fabric models, or independent multi-garment solvers yet.
 Mesh colliders require closed, outward-oriented, non-self-intersecting
 manifold inputs; validation checks edge incidence and global signed volume

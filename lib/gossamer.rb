@@ -11,6 +11,7 @@ require_relative "gossamer/self_contact"
 require_relative "gossamer/sweep"
 require_relative "gossamer/surface_contact"
 require_relative "gossamer/simulation"
+require_relative "gossamer/pattern"
 
 module Gossamer
   VERSION = "0.1.0"
