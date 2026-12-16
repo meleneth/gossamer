@@ -5,11 +5,12 @@ module Gossamer
   class Dihedral
     attr_reader :indices,:rest,:compliance
     def kind = :bend
-    def initialize(indices:,points:,compliance:)
+    def initialize(indices:,points:,compliance:,rest_angle: nil)
       @indices=indices.dup.freeze
       @compliance=compliance
       @rest=geometry(points)&.first
       raise ArgumentError,"degenerate rest hinge" unless @rest
+      @rest=self.class.wrap(Vector.number(rest_angle)) unless rest_angle.nil?
       reset
     end
     def reset = @lambda=0.0

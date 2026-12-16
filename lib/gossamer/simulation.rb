@@ -14,7 +14,8 @@ module Gossamer
                    shear_edges: [],shear_compliance: 0.0,clearance: 0.002,damping: 0.02,
                    surface_resolution: 2,friction: 0.0,bend_model: :dihedral,
                    continuous: false,sweep_tolerance: 1e-5,sweep_queries: 64,
-                   fabric: nil,areal_density: nil,seams: [],seam_compliance: 0.0)
+                   fabric: nil,areal_density: nil,seams: [],seam_compliance: 0.0,
+                   seam_hinges: [],seam_bend_compliance: 0.001,self_collision: nil)
       @rest_mesh=mesh
       @timestep=Vector.number(timestep,min: 1e-6,max: 1.0)
       raise ArgumentError, "invalid iterations" unless iterations.is_a?(Integer) && iterations.between?(1,1024)
@@ -99,6 +100,9 @@ module Gossamer
           @constraints.concat(links.map { |a,b| distance(a,b,bend,:bend) })
         end
       end
+      @constraints.concat(SeamHinge.compile(mesh,pairs,seam_hinges,@positions,
+        Vector.number(seam_bend_compliance,min: 0)))
+      @self_contact=SelfContact.new(mesh: mesh,thickness: self_collision,seams: pairs) unless self_collision.nil?
       @constraints.freeze
       @velocities=Array.new(mesh.vertices.size) { [0.0,0.0,0.0] }
       @tick=0
@@ -126,7 +130,7 @@ module Gossamer
       errors=@constraints.group_by(&:kind).transform_values do |cs|
         values=cs.map { |c| c.error(@positions) }
         unit=case cs.first
-        when Dihedral then :radians
+        when Dihedral, SeamHinge then :radians
         when Strain then :dimensionless
         else :metres
         end
@@ -147,7 +151,8 @@ module Gossamer
        penetrating_vertices: vertex.fetch(:penetrating),
        pinned_penetrating_vertices: vertex.fetch(:immovable_penetrating),
        max_sample_penetration: by_kind.values.map { |v| v.fetch(:max_penetration) }.max,
-       contacts: by_kind,sweep: @sweep_counts.dup}
+       contacts: by_kind,sweep: @sweep_counts.dup,
+       self_collision: @self_contact&.diagnostics(@positions,@weights)}
     end
 
     # Restore state into an identically configured simulation. Colliders
@@ -221,6 +226,7 @@ module Gossamer
       iterations.times do
         before=@positions.map(&:dup) if @continuous && dynamic && !@colliders.empty?
         @constraints.each { |c| c.project(@positions,@weights,timestep) }
+        @self_contact&.project(@positions,@weights)
         sweep_from(before) if before
         unless @colliders.empty?
           # Finish with vertices so surface corrections do not silently

@@ -89,9 +89,25 @@ solver.relax(20)
 ```
 
 Sewing enforces coincident vertices via three Cartesian constraints.
-It does not weld topology, add seam bending, or automatically pair
+It does not weld topology or automatically pair
 unequal-length panel edges. Seam error is measured in metres, fabric
 strain is dimensionless, and dihedral error is in radians.
+
+## Self-contact and seam hinges
+
+Opt in to two-sided vertex/triangle self-contact with
+`self_collision: 0.003` (metres of separation). Each iteration rebuilds a
+sweep-and-prune broad phase, excludes one-ring and sewn-equivalent neighbours,
+and distributes contact correction using barycentric inverse mass. This works
+between disconnected panels in the same solver as well as folded cloth.
+Diagnostics report candidate counts, residual contacts and immovable contacts.
+
+Use `seam_hinges: [[[12,13],[48,49],0.0]]` to prescribe a signed rest angle
+in radians across paired boundary edges, with `seam_bend_compliance:`
+independent of ordinary bending. The edges must already be joined by seam
+pairs. Their virtual shared edge is averaged from corresponding endpoints;
+analytic angular gradients are distributed to all six physical vertices.
+Initial assembled geometry must have a nondegenerate virtual hinge.
 
 ## Limits
 
@@ -102,9 +118,10 @@ prediction and internal constraint motion use conservative signed-distance
 interval traversal, with a bounded query budget and explicit status counts.
 They require a valid 1-Lipschitz signed distance and can conservatively block
 near-tangent motion. They do not sweep contact corrections themselves or
-provide exhaustive triangle CCD. No self-collision, dynamic colliders,
-seam-aware bending, automatic panel meshing, calibrated constitutive fabric
-models, or multi-garment constraints yet.
+provide exhaustive triangle CCD. Self-contact is discrete vertex/triangle proximity, not edge/edge or swept
+self-collision; it can miss crossings and cannot recover the original side
+after tunneling. No dynamic colliders, automatic panel meshing, calibrated
+constitutive fabric models, or independent multi-garment solvers yet.
 Mesh colliders require closed, outward-oriented, non-self-intersecting
 manifold inputs; validation checks edge incidence and global signed volume
 but does not prove all of these conditions. Diagnostics retain legacy vertex
