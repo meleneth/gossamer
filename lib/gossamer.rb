@@ -1,0 +1,14 @@
+# frozen_string_literal: true
+require_relative "gossamer/vector"
+require_relative "gossamer/mesh"
+require_relative "gossamer/collision"
+require_relative "gossamer/constraint"
+require_relative "gossamer/simulation"
+
+module Gossamer
+  VERSION = "0.1.0"
+
+  def self.simulation(**options)
+    Simulation.new(**options)
+  end
+end

@@ -1,3 +1,76 @@
 # Gossamer
 
-Deterministic position-based cloth fitting and simulation in Ruby.
+Deterministic position-based cloth fitting and simulation in Ruby. Gossamer
+owns geometry and constraints, not anatomy, garment authoring or rendering.
+
+## First slice
+
+- Immutable triangulated rest mesh and stable constraint ordering.
+- Separate initial positions and rest lengths, fixed pins, explicit SI units.
+- XPBD distance constraints for stretch and optional shear; opposite-vertex
+  distance bending surrogate.
+- Fixed-step dynamics and bounded quasistatic relaxation.
+- Static plane, sphere, capsule and closed oriented triangle mesh colliders.
+- Triangle BVH closest point and angle-weighted pseudonormal signed distance.
+- Vertex collision projection with clearance, residual diagnostics, OBJ output
+  and JSON replay state.
+
+```sh
+bundle install
+bundle exec rspec
+bundle exec ruby examples/drape.rb
+```
+
+```ruby
+require "gossamer"
+
+cloth = Gossamer::Mesh.new(vertices: garment_vertices, triangles: garment_triangles)
+body = Gossamer::Mesh.new(vertices: body_vertices, triangles: body_triangles)
+collider = Gossamer::Collision::TriangleMesh.new(mesh: body)
+
+solver = Gossamer.simulation(
+  mesh: cloth,
+  positions: initial_fitted_positions,
+  pins: waistband_targets, # Hash of vertex index => world-space position
+  colliders: [collider],
+  timestep: 1.0/120,
+  iterations: 16,
+  clearance: 0.003,
+  stretch_compliance: 1e-7,
+  bend_compliance: 0.001
+)
+solver.relax(20)
+solver.diagnostics
+solver.mesh
+```
+
+Dynamic simulation is opt-in via `step(n)`; `relax(n)` does not integrate
+gravity or retain momentum. Each pass has the configured fixed number of
+iterations and resets XPBD multipliers. There is no hidden tolerance-based
+loop. Restore a JSON snapshot into the same configured solver; the snapshot
+validates rest topology and pin positions, not every configuration value.
+Determinism is for the same runtime, floating-point environment, parameters,
+ordered colliders and inputs, not a cross-platform bitwise guarantee.
+
+XPBD reference: Macklin, Müller and Chentanez, *XPBD: Position-Based
+Simulation of Compliant Constrained Dynamics*, 2016,
+https://doi.org/10.1145/2994258.2994272.
+
+## Limits
+
+This is a first solver, not a production cloth engine. Collision is discrete
+vertex-versus-static-collider projection. Edges/triangles can intersect even
+when vertex penetration is zero. No self-collision, continuous collision,
+friction, dynamic colliders, sewing, area-derived masses, true dihedral
+bending, anisotropic fabric model, or multi-garment constraints yet.
+Mesh colliders require closed, outward-oriented, non-self-intersecting
+manifold inputs; validation checks edge incidence and global signed volume
+but does not prove all of these conditions. Collision diagnostics are vertex
+diagnostics, not proof of collision-free surfaces. Pins are authoritative and
+may be reported as penetrating. No claim that example compliance values
+correspond to measured fabric properties.
+
+Siren integration should consume a body collider and independently authored
+rest garment plus fitted initial positions, then use the solved mesh for
+rendering. Siren's current independent fitted surfaces may need topology
+repair and a collision proxy before use. No GitHub Actions.
